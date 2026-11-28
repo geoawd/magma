@@ -3,9 +3,15 @@ import assert from 'node:assert/strict';
 import {
   COG_DEFAULT_QUANTILE_STOPS,
   COG_RAMP_COLORS,
+  cogHistogramBins,
   cogQgisColorStops,
   cogQuantileBounds
 } from '../js/cog-style.js';
+
+test('COG histogram bins finite values and includes the maximum in its final bin', () => {
+  assert.deepEqual(cogHistogramBins([0, 1, 2, 3, 4, Number.NaN], 4), [1, 1, 1, 2]);
+  assert.throws(() => cogHistogramBins([1, 1]), /varying raster value range/);
+});
 
 test('COG quantile style creates the configured number of smooth ramp stops', () => {
   const colors = COG_RAMP_COLORS['CET rainbow4'];

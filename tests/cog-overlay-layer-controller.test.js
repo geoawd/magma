@@ -50,6 +50,7 @@ test('COG overlay setup restores state and adds a visible overlay after its sour
       elevation: {
         ramp: '',
         mode: 'continuous',
+        clipRange: { min: 2, max: 8 },
         opacity: 0.75,
         hillshadePreferenceSet: true,
         hillshadeEnabled: false,
@@ -81,6 +82,7 @@ test('COG overlay setup restores state and adds a visible overlay after its sour
   assert.equal(overlay.cogState.url, 'https://data.example.test/elevation.tif?token=sample');
   assert.equal(overlay.cogState.ramp, '');
   assert.equal(overlay.cogState.mode, 'continuous');
+  assert.deepEqual(overlay.cogState.clipRange, { min: 2, max: 8 });
   assert.equal(overlay.cogState.hillshadeEnabled, false);
   assert.equal(overlay.cogState.hillshadeStrength, 0.6);
   assert.equal(overlay.cogState.restoredHillshadeVerticalScale, 3);
@@ -114,6 +116,17 @@ test('COG basemaps are added immediately and use configured style defaults', () 
   assert.equal(layers.get('basemap-dem').minzoom, undefined);
   assert.equal(layers.get('basemap-dem').paint['raster-opacity'], 0.5);
   assert.equal(operations.added[0][1], 'roads');
+});
+
+test('legacy percentile COG styles restore as continuous with a percentile clip migration', () => {
+  const startupSnapshot = { cogs: { dem: { mode: 'percentile' } } };
+  const { controller } = setup({ startupSnapshot });
+  const overlay = { id: 'dem', cog: 'data/dem.tif', visible: true };
+
+  controller.addCogLayer(overlay, null);
+
+  assert.equal(overlay.cogState.mode, 'continuous');
+  assert.equal(overlay.cogState.restorePercentileClip, true);
 });
 
 test('COG overlay opacity updates its base, color, and hillshade layers', () => {

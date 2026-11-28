@@ -6,8 +6,6 @@ export function createMapLayerVisibilityController({
   updateScaleState,
   updateArcgisLegendInView,
   initializeVisibleCogControls,
-  getCursorPosition,
-  scheduleCogCursorValues,
   allOverlays,
   ensurePendingCogLayer
 }) {
@@ -44,8 +42,6 @@ export function createMapLayerVisibilityController({
       syncLayerVisibility(id);
     });
     initializeVisibleCogControls();
-    const cursorPosition = getCursorPosition();
-    if (cursorPosition) scheduleCogCursorValues(cursorPosition);
     updateArcgisLegendInView();
   }
 

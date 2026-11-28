@@ -46,8 +46,6 @@ test('COG ramp controls detect multiband rasters and guard concurrent initializa
     effectiveHillshadeStrength: () => 0,
     refreshHillshade() {},
     refreshContours: async () => {},
-    getCursorPosition: () => null,
-    scheduleCursorValues() {},
     toast() {}
   });
 

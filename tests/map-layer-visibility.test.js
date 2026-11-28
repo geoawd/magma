@@ -10,7 +10,6 @@ function createController(overrides = {}) {
     scale: 0,
     arcgis: 0,
     cogControls: 0,
-    scheduled: [],
     pending: []
   };
   const controller = createMapLayerVisibilityController({
@@ -27,8 +26,6 @@ function createController(overrides = {}) {
     updateScaleState: () => { callbacks.scale++; },
     updateArcgisLegendInView: () => { callbacks.arcgis++; },
     initializeVisibleCogControls: () => { callbacks.cogControls++; },
-    getCursorPosition: () => ({ x: 1, y: 2 }),
-    scheduleCogCursorValues: position => callbacks.scheduled.push(position),
     allOverlays: () => [{ id: 'cog', cogState: {} }],
     ensurePendingCogLayer: overlay => callbacks.pending.push(overlay.id),
     ...overrides
@@ -56,7 +53,6 @@ test('effective visibility combines selection, theme membership, and hidden grou
   assert.equal(visibility.get('layer'), 'visible');
   assert.deepEqual(callbacks.load, ['layer', 'layer', 'layer']);
   assert.equal(callbacks.cogControls, 4);
-  assert.equal(callbacks.scheduled.length, 2);
 });
 
 test('setting selected visibility creates missing state and refreshes scale and ArcGIS legend', () => {

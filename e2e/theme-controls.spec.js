@@ -839,6 +839,157 @@ test('Tellus Geophysics ramp dropdown shows color previews without visible names
   expect(visualOptions.every(option => !option.text && option.label && option.preview !== 'none')).toBe(true);
 });
 
+test('COG histogram clips and persists the displayed value range', async ({ page }) => {
+  await page.evaluate(() => {
+    window.MaplibreCOGProtocol.getCogMetadata = async () => ({
+      bitsPerSample: [16],
+      bbox: [-8, 54, -7, 55],
+      images: [{ isMask: false, zoom: 0 }]
+    });
+    window.MaplibreCOGProtocol.locationValues = async (_url, point) => [point.longitude];
+    window.__cogClipSourceUrls = [];
+    const prototype = window.maplibregl.Map.prototype;
+    const addSource = prototype.addSource;
+    prototype.addSource = function (id, source, ...args) {
+      if (id.includes('__cog_color')) window.__cogClipSourceUrls.push(source.url);
+      return addSource.call(this, id, source, ...args);
+    };
+  });
+  await page.getByRole('combobox', { name: 'Theme' }).selectOption({ label: 'Tellus Geophysics' });
+  const magnetics = page.getByRole('checkbox', { name: 'Magnetics Residual', exact: true });
+  await magnetics.check();
+  const row = magnetics.locator('xpath=ancestor::*[@data-order-key][1]');
+  await page.getByRole('button', { name: 'Advanced mode' }).click();
+  await row.locator('.tbtn[aria-label^="Transparency"]').click();
+
+  const histogram = row.locator('.cog-clip-histogram');
+  await expect(histogram).toBeVisible();
+  await expect(histogram.locator('.cog-clip-bin')).toHaveCount(64);
+  await expect(row.locator('.cog-ramp-mode-select option[value="percentile"]')).toHaveCount(0);
+  await row.locator('.cog-clip-presets button', { hasText: '2-98%' }).click();
+  await expect.poll(() => page.evaluate(() => {
+    const overlay = window.CONFIG.overlays.find(item => item.name === 'Magnetics Residual');
+    return overlay.cogState.clipRange;
+  })).toEqual(await page.evaluate(() => {
+    const overlay = window.CONFIG.overlays.find(item => item.name === 'Magnetics Residual');
+    return overlay.cogState.percentileRange;
+  }));
+  const minimum = row.locator('.cog-clip-value-min');
+  await minimum.fill('-7.5');
+  await minimum.press('Tab');
+  await expect.poll(() => page.evaluate(() => {
+    const overlay = window.CONFIG.overlays.find(item => item.name === 'Magnetics Residual');
+    return overlay.cogState.clipRange?.min;
+  })).toBe(-7.5);
+  await expect.poll(() => page.evaluate(() => window.__cogClipSourceUrls.at(-1)))
+    .toContain('],-7.5,');
+  await expect.poll(() => page.evaluate(() => {
+    const key = Object.keys(localStorage).find(item => item.startsWith('mapviewer.session'));
+    const snapshot = key ? JSON.parse(localStorage.getItem(key)) : null;
+    const overlay = window.CONFIG.overlays.find(item => item.name === 'Magnetics Residual');
+    return snapshot?.cogs?.[overlay.id]?.clipRange?.min;
+  })).toBe(-7.5);
+  await row.locator('.cog-clip-presets button', { hasText: 'Min/Max' }).click();
+  const minimumSlider = row.locator('.cog-clip-slider-min');
+  const startingMinimum = Number(await minimumSlider.inputValue());
+  await minimumSlider.focus();
+  await minimumSlider.press('ArrowRight');
+  await expect.poll(() => page.evaluate(() => {
+    const overlay = window.CONFIG.overlays.find(item => item.name === 'Magnetics Residual');
+    return overlay.cogState.clipRange?.min;
+  })).toBeGreaterThan(startingMinimum);
+});
+
+test('COG style reset restores configured defaults and persists them', async ({ page }) => {
+  await page.evaluate(() => {
+    window.MaplibreCOGProtocol.getCogMetadata = async () => ({
+      bitsPerSample: [16],
+      bbox: [-8, 54, -7, 55],
+      images: [{ isMask: false, zoom: 0 }]
+    });
+    window.MaplibreCOGProtocol.locationValues = async (_url, point) => [point.longitude];
+  });
+  await page.getByRole('combobox', { name: 'Theme' }).selectOption({ label: 'Tellus Geophysics' });
+  const magnetics = page.getByRole('checkbox', { name: 'Magnetics Residual', exact: true });
+  await magnetics.check();
+  const row = magnetics.locator('xpath=ancestor::*[@data-order-key][1]');
+  await page.getByRole('button', { name: 'Advanced mode' }).click();
+  await row.locator('.tbtn[aria-label^="Transparency"]').click();
+  await expect(row.locator('.cog-clip-histogram')).toBeVisible();
+
+  await row.locator('.cog-ramp-mode-select').selectOption('continuous');
+  await row.locator('.cog-ramp-picker-button').click();
+  await row.locator('.cog-ramp-option[aria-label="Viridis"]').click();
+  await row.locator('.cog-clip-presets button', { hasText: '2-98%' }).click();
+  const reset = row.getByRole('button', { name: 'Reset style to default' });
+  await expect(reset).toBeEnabled();
+  await reset.click();
+
+  await expect(row.locator('.cog-ramp-mode-select')).toHaveValue('quantile');
+  await expect.poll(() => page.evaluate(() => {
+    const overlay = window.CONFIG.overlays.find(item => item.name === 'Magnetics Residual');
+    return {
+      ramp: overlay.cogState.ramp,
+      mode: overlay.cogState.mode,
+      clipRange: overlay.cogState.clipRange
+    };
+  })).toEqual({
+    ramp: 'CET rainbow4',
+    mode: 'quantile',
+    clipRange: null
+  });
+  await expect(reset).toBeDisabled();
+  await expect.poll(() => page.evaluate(() => {
+    const key = Object.keys(localStorage).find(item => item.startsWith('mapviewer.session'));
+    const snapshot = key ? JSON.parse(localStorage.getItem(key)) : null;
+    return snapshot?.cogs?.['Magnetics Residual'];
+  })).toMatchObject({
+    ramp: 'CET rainbow4',
+    mode: 'quantile',
+    clipRange: null
+  });
+});
+
+test('COG values are sampled only on an explicit map click', async ({ page }) => {
+  await page.evaluate(() => {
+    const protocol = window.MaplibreCOGProtocol;
+    protocol.getCogMetadata = async () => ({
+      bitsPerSample: [16],
+      bbox: [-8, 54, -7, 55],
+      images: [{ isMask: false, zoom: 0 }]
+    });
+    window.__cogValueCalls = [];
+    protocol.locationValues = async (url, point, zoom) => {
+      window.__cogValueCalls.push({ url, point, zoom });
+      return [point.longitude];
+    };
+  });
+  await page.getByRole('combobox', { name: 'Theme' }).selectOption({ label: 'Tellus Geophysics' });
+  const magnetics = page.getByRole('checkbox', { name: 'Magnetics Residual', exact: true });
+  await magnetics.check();
+  const row = magnetics.locator('xpath=ancestor::*[@data-order-key][1]');
+  await page.getByRole('button', { name: 'Advanced mode' }).click();
+  await row.locator('.tbtn[aria-label^="Transparency"]').click();
+  await expect(row.locator('.cog-clip-histogram')).toBeVisible();
+  await expect.poll(() => page.evaluate(() => {
+    const overlay = window.CONFIG.overlays.find(item => item.name === 'Magnetics Residual');
+    return overlay.cogState.controlsInitialized;
+  })).toBe(true);
+
+  await page.evaluate(() => { window.__cogValueCalls.length = 0; });
+  const canvas = await page.locator('.maplibregl-canvas').boundingBox();
+  const point = { x: canvas.x + canvas.width / 2, y: canvas.y + canvas.height / 2 };
+  await page.mouse.move(point.x, point.y);
+  await page.waitForTimeout(300);
+  expect(await page.evaluate(() => window.__cogValueCalls)).toHaveLength(0);
+
+  await page.mouse.click(point.x, point.y);
+  await expect.poll(() => page.evaluate(() => window.__cogValueCalls.length)).toBe(1);
+  await expect(page.locator('#cogValues')).toContainText('Magnetics Residual:');
+  const [call] = await page.evaluate(() => window.__cogValueCalls);
+  expect(call.zoom).toBeCloseTo(await page.evaluate(() => window.__mapInstance.getZoom()));
+});
+
 test('Tellus Geochemistry samples only the COG layer that is enabled', async ({ page }) => {
   await page.route('https://data.better-open-data.com/**', route => route.abort());
   await page.evaluate(() => {

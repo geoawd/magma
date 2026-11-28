@@ -119,6 +119,9 @@ html[data-theme="dark"] .lpanel select,
 html[data-theme="dark"] .terrain-model-row select,
 html[data-theme="dark"] .hillshade-settings select,
 html[data-theme="dark"] .cog-ramp-mode-select,
+html[data-theme="dark"] .cog-clip-values input,
+html[data-theme="dark"] .cog-clip-presets button,
+html[data-theme="dark"] .cog-style-reset,
 html[data-theme="dark"] .json-dropdown-search {
   border-color: var(--line);
   background-color: var(--control-bg);
@@ -157,7 +160,12 @@ html[data-theme="dark"] .geojson-ramp-option:hover,
 html[data-theme="dark"] .geojson-ramp-option[aria-selected="true"],
 html[data-theme="dark"] .cog-ramp-option:hover,
 html[data-theme="dark"] .cog-ramp-option[aria-selected="true"],
+html[data-theme="dark"] .cog-clip-presets button:hover,
+html[data-theme="dark"] .cog-style-reset:hover:not(:disabled),
 html[data-theme="dark"] .json-dropdown-option:hover { background-color: var(--hover); }
+
+html[data-theme="dark"] .cog-clip-histogram { border-color: var(--line); background-color: #3a4247; }
+html[data-theme="dark"] .cog-clip-bin { background-color: #9aa2a6; }
 
 html[data-theme="dark"] .geojson-ramp-options,
 html[data-theme="dark"] .cog-ramp-options,

@@ -17,8 +17,6 @@ function setup(overrides = {}) {
     syncCogLayerMode: overlay => calls.push(['syncCog', overlay.id]),
     ensurePendingCogLayer: overlay => calls.push(['pendingCog', overlay.id]),
     initializeVisibleCogControls: () => calls.push(['initializeCogControls']),
-    getCursorPosition: () => ({ x: 4, y: 7 }),
-    scheduleCogCursorValues: position => calls.push(['scheduleCursor', position]),
     getLayerVisibility: () => ({ inTheme: true }),
     ensureOverlaySymbology: overlay => calls.push(['symbology', overlay.id]),
     setThemeLayerVisibility: (...args) => calls.push(['themeVisibility', ...args]),
@@ -82,7 +80,7 @@ test('GeoJSON visibility clears isolation and updates category filters and check
   assert.deepEqual(inputs.map(input => input.checked), [true, true]);
 });
 
-test('COG visibility synchronizes mode, pending layers, controls, cursor values, and theme symbology', () => {
+test('COG visibility synchronizes mode, pending layers, controls, and theme symbology', () => {
   const { controller, calls } = setup();
   const cogState = {};
   const overlay = { id: 'cog', cogState };
@@ -101,7 +99,6 @@ test('COG visibility synchronizes mode, pending layers, controls, cursor values,
     ['syncCog', 'cog'],
     ['pendingCog', 'cog'],
     ['initializeCogControls'],
-    ['scheduleCursor', { x: 4, y: 7 }],
     ['symbology', 'cog']
   ]);
 });

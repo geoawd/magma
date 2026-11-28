@@ -11,8 +11,6 @@ export function createOverlayVisibilityController({
   syncCogLayerMode,
   ensurePendingCogLayer,
   initializeVisibleCogControls,
-  getCursorPosition,
-  scheduleCogCursorValues,
   getLayerVisibility,
   ensureOverlaySymbology,
   setThemeLayerVisibility
@@ -45,8 +43,6 @@ export function createOverlayVisibilityController({
         syncCogLayerMode(overlay);
         if (on) ensurePendingCogLayer(overlay);
         initializeVisibleCogControls();
-        const cursorPosition = getCursorPosition();
-        if (cursorPosition) scheduleCogCursorValues(cursorPosition);
       } else setLayerVisibility(layerIds, on);
 
       if (on && getLayerVisibility(overlay.id)?.inTheme) ensureOverlaySymbology(overlay);

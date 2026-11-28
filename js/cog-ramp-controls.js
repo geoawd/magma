@@ -1,5 +1,10 @@
 import { cogClassRampColors } from './cog-classes.js';
-import { COG_RAMP_COLORS, cogQuantileBounds, sampleCogValueRange } from './cog-style.js';
+import {
+  COG_RAMP_COLORS,
+  cogHistogramBins,
+  cogQuantileBounds,
+  sampleCogValueRange
+} from './cog-style.js';
 
 export function createCogRampControlsController({
   map,
@@ -23,8 +28,7 @@ export function createCogRampControlsController({
   effectiveHillshadeStrength,
   refreshHillshade,
   refreshContours,
-  getCursorPosition,
-  scheduleCursorValues,
+  scheduleSessionSave,
   toast
 }) {
   function renderLegend(overlay, legend) {
@@ -109,6 +113,7 @@ export function createCogRampControlsController({
       }
       state.rangeMin = range.min;
       state.rangeMax = range.max;
+      state.sampleValues = range.values;
       state.hillshadeVerticalCenter = range.min + (range.max - range.min) / 2;
       state.hillshadeVerticalScale = Number.isFinite(state.restoredHillshadeVerticalScale)
         ? Math.max(1, Math.min(hillshadeMaxVerticalScale, state.restoredHillshadeVerticalScale))
@@ -117,6 +122,17 @@ export function createCogRampControlsController({
       delete state.restoredHillshadeVerticalScale;
       state.quantileBounds = cogQuantileBounds(range.values, quantileClassCount);
       state.percentileRange = percentileRange(range.values);
+      state.defaultClipRange = state.defaultClipRangeMode === 'percentile' && state.percentileRange
+        ? { ...state.percentileRange } : null;
+      if (!Number.isFinite(state.clipRange?.min) || !Number.isFinite(state.clipRange?.max) ||
+          state.clipRange.min < range.min || state.clipRange.max > range.max ||
+          state.clipRange.min >= state.clipRange.max) state.clipRange = null;
+      if (state.restorePercentileClip) {
+        if (!state.clipRange && state.percentileRange) state.clipRange = { ...state.percentileRange };
+        delete state.restorePercentileClip;
+        scheduleSessionSave();
+      }
+      const histogramBins = cogHistogramBins(range.values);
       status.textContent = '';
       const rampLabel = document.createElement('div');
       rampLabel.className = 'cog-ramp-picker-row';
@@ -161,13 +177,84 @@ export function createCogRampControlsController({
             error.textContent = message;
             toast(message);
           }
+          clipControl.hidden = !state.ramp;
           updateRampPicker();
+          updateResetButton();
           closeRampPicker();
         };
         return option;
       });
       picker.append(rampButton, options);
       rampLabel.append(rampLabelText, picker);
+
+      const clipControl = document.createElement('section');
+      clipControl.className = 'cog-clip-control';
+      clipControl.hidden = !state.ramp;
+      const clipTitle = document.createElement('span');
+      clipTitle.className = 'cog-clip-title';
+      clipTitle.textContent = 'Rescale';
+      clipTitle.title = 'Set the minimum and maximum values used to stretch the color ramp.';
+      const histogram = document.createElement('div');
+      histogram.className = 'cog-clip-histogram';
+      histogram.setAttribute('role', 'img');
+      histogram.setAttribute('aria-label', 'Histogram of sampled COG values');
+      const maxBinCount = Math.max(...histogramBins);
+      histogramBins.forEach(count => {
+        const bin = document.createElement('span');
+        bin.className = 'cog-clip-bin';
+        bin.style.height = `${Math.max(2, count / maxBinCount * 100)}%`;
+        histogram.appendChild(bin);
+      });
+      const lowerMask = document.createElement('span');
+      lowerMask.className = 'cog-clip-mask cog-clip-mask-lower';
+      lowerMask.setAttribute('aria-hidden', 'true');
+      const upperMask = document.createElement('span');
+      upperMask.className = 'cog-clip-mask cog-clip-mask-upper';
+      upperMask.setAttribute('aria-hidden', 'true');
+      const minSlider = document.createElement('input');
+      minSlider.type = 'range';
+      minSlider.className = 'cog-clip-slider cog-clip-slider-min';
+      minSlider.min = String(range.min);
+      minSlider.max = String(range.max);
+      minSlider.step = 'any';
+      minSlider.setAttribute('aria-label', 'Minimum displayed value');
+      const maxSlider = document.createElement('input');
+      maxSlider.type = 'range';
+      maxSlider.className = 'cog-clip-slider cog-clip-slider-max';
+      maxSlider.min = String(range.min);
+      maxSlider.max = String(range.max);
+      maxSlider.step = 'any';
+      maxSlider.setAttribute('aria-label', 'Maximum displayed value');
+      histogram.append(lowerMask, upperMask, minSlider, maxSlider);
+      const clipValues = document.createElement('div');
+      clipValues.className = 'cog-clip-values';
+      const minInput = document.createElement('input');
+      minInput.type = 'number';
+      minInput.className = 'cog-clip-value-min';
+      minInput.min = String(range.min);
+      minInput.max = String(range.max);
+      minInput.step = 'any';
+      minInput.setAttribute('aria-label', 'Minimum displayed value');
+      const maxInput = document.createElement('input');
+      maxInput.type = 'number';
+      maxInput.className = 'cog-clip-value-max';
+      maxInput.min = String(range.min);
+      maxInput.max = String(range.max);
+      maxInput.step = 'any';
+      maxInput.setAttribute('aria-label', 'Maximum displayed value');
+      clipValues.append(minInput, maxInput);
+      const clipPresets = document.createElement('div');
+      clipPresets.className = 'cog-clip-presets';
+      const makeClipPreset = (label, rangeForPreset) => {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.textContent = label;
+        button.onclick = () => applyClipRange(rangeForPreset.min, rangeForPreset.max);
+        clipPresets.appendChild(button);
+      };
+      makeClipPreset('2-98%', state.percentileRange || { min: range.min, max: range.max });
+      makeClipPreset('Min/Max', { min: range.min, max: range.max });
+      clipControl.append(clipTitle, histogram, clipValues, clipPresets);
 
       const modeLabel = document.createElement('label');
       modeLabel.className = 'cog-ramp-mode-row';
@@ -176,16 +263,22 @@ export function createCogRampControlsController({
       modeSelect.className = 'cog-ramp-mode-select';
       modeSelect.add(new Option('Continuous', 'continuous'));
       modeSelect.add(new Option(`Quantile (${quantileClassCount} stops, smooth)`, 'quantile'));
-      modeSelect.add(new Option('Percentile clipped (2-98%)', 'percentile'));
       if (state.classes.length) {
         modeSelect.add(new Option(`Configured class breaks (${state.classes.length})`, 'classes'));
       }
       modeSelect.value = state.mode;
       modeLabel.appendChild(modeSelect);
+      const styleActions = document.createElement('div');
+      styleActions.className = 'cog-style-actions';
+      const resetStyleButton = document.createElement('button');
+      resetStyleButton.type = 'button';
+      resetStyleButton.className = 'cog-style-reset';
+      resetStyleButton.textContent = 'Reset style to default';
+      styleActions.appendChild(resetStyleButton);
       const error = document.createElement('div');
       error.className = 'cog-ramp-error';
       error.setAttribute('role', 'alert');
-      controls.replaceChildren(rampLabel, modeLabel, status, error);
+      controls.replaceChildren(rampLabel, clipControl, modeLabel, styleActions, status, error);
       let contourToggle, minorIntervalInput, majorIntervalInput, minorColorInput, majorColorInput;
       if (state.contourOption) {
         const contourControls = document.createElement('section');
@@ -242,6 +335,135 @@ export function createCogRampControlsController({
           option.setAttribute('aria-selected', String(rampNames[index] === state.ramp)));
         rampButton.setAttribute('aria-label', `Color ramp: ${state.ramp || 'None (grayscale)'}`);
       }
+      function renderClipRange(selectedRange = displayRange(state)) {
+        const span = range.max - range.min;
+        const minPosition = (selectedRange.min - range.min) / span * 100;
+        const maxPosition = (selectedRange.max - range.min) / span * 100;
+        const format = value => String(value);
+        minInput.value = format(selectedRange.min);
+        maxInput.value = format(selectedRange.max);
+        minSlider.value = String(selectedRange.min);
+        maxSlider.value = String(selectedRange.max);
+        minSlider.setAttribute('aria-valuetext', format(selectedRange.min));
+        maxSlider.setAttribute('aria-valuetext', format(selectedRange.max));
+        lowerMask.style.width = `${minPosition}%`;
+        upperMask.style.left = `${maxPosition}%`;
+        upperMask.style.width = `${100 - maxPosition}%`;
+      }
+      function setQuantileBoundsForRange(min, max) {
+        const clippedValues = range.values.filter(value => value >= min && value <= max);
+        if (clippedValues.length) state.quantileBounds = cogQuantileBounds(clippedValues, quantileClassCount);
+      }
+      function applyClipRange(min, max) {
+        if (clipApplyTimer !== null) {
+          window.clearTimeout(clipApplyTimer);
+          clipApplyTimer = null;
+        }
+        const previousClipRange = state.clipRange ? { ...state.clipRange } : null;
+        const previousQuantileBounds = state.quantileBounds;
+        state.clipRange = { min, max };
+        setQuantileBoundsForRange(min, max);
+        try {
+          updateColorLayers(overlay);
+          renderLegend(overlay, legend);
+          error.textContent = '';
+          scheduleSessionSave();
+        } catch (cause) {
+          state.clipRange = previousClipRange;
+          state.quantileBounds = previousQuantileBounds;
+          const message = `Could not clip ${overlay.name || overlay.id} color range: ${cause.message}`;
+          error.textContent = message;
+          toast(message);
+        }
+        renderClipRange();
+        updateResetButton();
+      }
+      let clipApplyTimer = null;
+      function updateResetButton() {
+        const sameRange = (left, right) => left === right ||
+          Boolean(left && right && left.min === right.min && left.max === right.max);
+        resetStyleButton.disabled = state.ramp === state.defaultRamp &&
+          state.mode === state.defaultMode && sameRange(state.clipRange, state.defaultClipRange);
+      }
+      resetStyleButton.onclick = () => {
+        if (clipApplyTimer !== null) {
+          window.clearTimeout(clipApplyTimer);
+          clipApplyTimer = null;
+        }
+        const previous = {
+          ramp: state.ramp,
+          mode: state.mode,
+          clipRange: state.clipRange ? { ...state.clipRange } : null,
+          quantileBounds: state.quantileBounds
+        };
+        state.ramp = state.defaultRamp;
+        state.mode = state.defaultMode;
+        state.clipRange = state.defaultClipRange ? { ...state.defaultClipRange } : null;
+        state.quantileBounds = cogQuantileBounds(range.values, quantileClassCount);
+        if (state.clipRange) setQuantileBoundsForRange(state.clipRange.min, state.clipRange.max);
+        modeSelect.value = state.mode;
+        clipControl.hidden = !state.ramp;
+        updateRampPicker();
+        try {
+          updateColorLayers(overlay);
+          renderLegend(overlay, legend);
+          error.textContent = '';
+          scheduleSessionSave();
+        } catch (cause) {
+          state.ramp = previous.ramp;
+          state.mode = previous.mode;
+          state.clipRange = previous.clipRange;
+          state.quantileBounds = previous.quantileBounds;
+          modeSelect.value = state.mode;
+          clipControl.hidden = !state.ramp;
+          updateRampPicker();
+          const message = `Could not reset ${overlay.name || overlay.id} color style: ${cause.message}`;
+          error.textContent = message;
+          toast(message);
+        }
+        renderClipRange();
+        updateResetButton();
+      };
+      function scheduleClipRange(min, max) {
+        if (clipApplyTimer !== null) window.clearTimeout(clipApplyTimer);
+        clipApplyTimer = window.setTimeout(() => {
+          clipApplyTimer = null;
+          applyClipRange(min, max);
+        }, 120);
+      }
+      const clipGap = Math.max((range.max - range.min) / 1000, Number.EPSILON);
+      minSlider.oninput = () => {
+        const currentRange = displayRange(state);
+        const min = Math.min(Number(minSlider.value), currentRange.max - clipGap);
+        const selectedRange = { min: Math.max(range.min, min), max: currentRange.max };
+        renderClipRange(selectedRange);
+        scheduleClipRange(selectedRange.min, selectedRange.max);
+      };
+      maxSlider.oninput = () => {
+        const currentRange = displayRange(state);
+        const max = Math.max(Number(maxSlider.value), currentRange.min + clipGap);
+        const selectedRange = { min: currentRange.min, max: Math.min(range.max, max) };
+        renderClipRange(selectedRange);
+        scheduleClipRange(selectedRange.min, selectedRange.max);
+      };
+      minSlider.onchange = () => applyClipRange(Number(minSlider.value), displayRange(state).max);
+      maxSlider.onchange = () => applyClipRange(displayRange(state).min, Number(maxSlider.value));
+      const commitClipInputs = () => {
+        const min = Number(minInput.value);
+        const max = Number(maxInput.value);
+        if (!minInput.value.trim() || !maxInput.value.trim() ||
+            !Number.isFinite(min) || !Number.isFinite(max) || min < range.min ||
+            max > range.max || min >= max) {
+          error.textContent = `Enter a minimum and maximum between ${range.min} and ${range.max}, with minimum below maximum.`;
+          renderClipRange();
+          return;
+        }
+        applyClipRange(min, max);
+      };
+      minInput.onchange = commitClipInputs;
+      maxInput.onchange = commitClipInputs;
+      if (state.clipRange) setQuantileBoundsForRange(state.clipRange.min, state.clipRange.max);
+      renderClipRange();
       function closeRampPicker() {
         options.hidden = true;
         rampButton.setAttribute('aria-expanded', 'false');
@@ -310,15 +532,17 @@ export function createCogRampControlsController({
         const previousMode = state.mode;
         state.mode = modeSelect.value;
         try {
-          if (state.mode === 'percentile' && !state.percentileRange) {
-            throw new Error('Values do not vary between the 2nd and 98th percentiles.');
-          }
           updateColorLayers(overlay);
           renderLegend(overlay, legend);
           error.textContent = '';
+          renderClipRange();
+          updateResetButton();
+          updateResetButton();
         } catch (cause) {
           state.mode = previousMode;
           modeSelect.value = previousMode;
+          renderClipRange();
+          updateResetButton();
           const message = `Could not apply ${overlay.name || overlay.id} color style: ${cause.message}`;
           error.textContent = message;
           toast(message);
@@ -405,11 +629,13 @@ export function createCogRampControlsController({
       try {
         updateColorLayers(overlay);
         renderLegend(overlay, legend);
+        updateResetButton();
       } catch (cause) {
         const message = `Could not apply ${overlay.name || overlay.id} color ramp: ${cause.message}`;
         error.textContent = message;
         toast(message);
         updateRampPicker();
+        updateResetButton();
       }
       if (state.hillshadeOption && state.hillshadeEnabled) {
         try {
@@ -422,8 +648,6 @@ export function createCogRampControlsController({
           toast(message);
         }
       }
-      const cursorPosition = getCursorPosition();
-      if (cursorPosition) scheduleCursorValues(cursorPosition);
       return true;
     };
     state.controlsInitializing = true;

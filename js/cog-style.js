@@ -3,6 +3,7 @@ import { cogClassRampColors } from './cog-classes.js';
 
 export const COG_DEFAULT_RAMP = 'CET rainbow4';
 export const COG_DEFAULT_QUANTILE_STOPS = 256;
+export const COG_HISTOGRAM_BIN_COUNT = 64;
 const COG_RANGE_SAMPLE_SIZE = 256;
 
 export const COG_RAMP_COLORS = Object.freeze({
@@ -58,6 +59,27 @@ export async function sampleCogValueRange(url, metadata, protocol, shouldContinu
     }
   }
   throw new Error('Could not find a varying, valid raster value in the COG.');
+}
+
+export function cogHistogramBins(values, binCount = COG_HISTOGRAM_BIN_COUNT) {
+  const finiteValues = values.filter(Number.isFinite);
+  if (!finiteValues.length) throw new Error('COG histogram requires finite raster values.');
+  if (!Number.isInteger(binCount) || binCount < 1) {
+    throw new Error('COG histogram requires a positive integer bin count.');
+  }
+  let min = Infinity;
+  let max = -Infinity;
+  finiteValues.forEach(value => {
+    min = Math.min(min, value);
+    max = Math.max(max, value);
+  });
+  if (!(min < max)) throw new Error('COG histogram requires a varying raster value range.');
+  const bins = Array(binCount).fill(0);
+  finiteValues.forEach(value => {
+    const index = Math.min(binCount - 1, Math.floor((value - min) / (max - min) * binCount));
+    bins[index]++;
+  });
+  return bins;
 }
 
 export function cogQuantileBounds(values, stopCount = COG_DEFAULT_QUANTILE_STOPS) {

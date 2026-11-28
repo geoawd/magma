@@ -416,10 +416,7 @@ if (CONFIG.showZoom) {
   map.on('zoom', showZoom);
   showZoom();
 }
-let cursorPosition = null;
-let cursorCoordinateText = 'Move the cursor…';
 let cogCursorRequestId = 0;
-let cogCursorTimer = null;
 function visibleSingleBandCogs() {
   return allOverlays().filter(overlay => {
     const state = overlay.cogState;
@@ -430,20 +427,21 @@ function visibleSingleBandCogs() {
     });
   });
 }
-function scheduleCogCursorValues(point) {
+function readCogValuesAtPoint(point) {
   const requestId = ++cogCursorRequestId;
-  clearTimeout(cogCursorTimer);
-  if (!point) return;
-  $('cogValues').textContent = '';
-  if (!visibleSingleBandCogs().length) return;
-  cogCursorTimer = setTimeout(() => showCogCursorValues(point, requestId), 120);
+  if (!visibleSingleBandCogs().length) {
+    $('cogValues').textContent = '';
+    return;
+  }
+  $('cogValues').textContent = 'Reading COG values…';
+  showCogCursorValues(point, requestId, map.getZoom());
 }
-async function showCogCursorValues(point, requestId) {
+async function showCogCursorValues(point, requestId, zoom) {
   const cogs = visibleSingleBandCogs();
   if (!cogs.length) return;
   const results = await Promise.all(cogs.map(async overlay => {
     try {
-      const values = await window.MaplibreCOGProtocol.locationValues(overlay.cogState.url, point);
+      const values = await window.MaplibreCOGProtocol.locationValues(overlay.cogState.url, point, zoom);
       if (!Array.isArray(values)) throw new Error('The COG returned no sample values.');
       const value = values.find(Number.isFinite);
       if (value === undefined) return `${overlay.name || overlay.id}: no data`;
@@ -460,16 +458,7 @@ async function showCogCursorValues(point, requestId) {
 }
 map.on('mousemove', e => {
   const [x, y] = proj4('EPSG:4326', 'EPSG:29902', [e.lngLat.lng, e.lngLat.lat]);
-  cursorPosition = { longitude: e.lngLat.lng, latitude: e.lngLat.lat };
-  cursorCoordinateText = `Irish Grid  E ${x.toFixed(0)}  N ${y.toFixed(0)}`;
-  $('coords').textContent = cursorCoordinateText;
-  scheduleCogCursorValues(cursorPosition);
-});
-map.on('mouseout', () => {
-  cursorPosition = null;
-  cogCursorRequestId++;
-  clearTimeout(cogCursorTimer);
-  $('cogValues').textContent = '';
+  $('coords').textContent = `Irish Grid  E ${x.toFixed(0)}  N ${y.toFixed(0)}`;
 });
 
 // ---------- Menu ----------
@@ -911,8 +900,6 @@ const layerVisibilityController = createMapLayerVisibilityController({
   updateScaleState,
   updateArcgisLegendInView: () => updateArcgisLegendInView(),
   initializeVisibleCogControls,
-  getCursorPosition: () => cursorPosition,
-  scheduleCogCursorValues,
   allOverlays,
   ensurePendingCogLayer
 });
@@ -1560,6 +1547,7 @@ function sessionSnapshot() {
     return [overlay.id, {
       ramp: state.ramp,
       mode: state.mode,
+      clipRange: state.clipRange ? { ...state.clipRange } : null,
       hillshadeEnabled: state.hillshadeEnabled,
       hillshadePreferenceSet: state.hillshadePreferenceSet,
       hillshadeStrength: state.hillshadeStrength,
@@ -1871,6 +1859,13 @@ const mapClickController = createMapClickController({
   appendArcgisFeaturesToJsonThemePopup,
   escapeHtml: esc,
   renderCell: cell
+});
+map.on('click', event => {
+  if (boxMode || justBoxed || notificationController.isPicking()) return;
+  readCogValuesAtPoint({
+    longitude: event.lngLat.lng,
+    latitude: event.lngLat.lat
+  });
 });
 map.on('click', mapClickController.handleClick);
 function jsonThemeMapIds(themeId = activeJsonThemeId) {
@@ -3930,13 +3925,15 @@ function cogPercentileRange(values) {
   return { min, max };
 }
 function cogDisplayRange(state) {
-  return state.mode === 'percentile' ? state.percentileRange : { min: state.rangeMin, max: state.rangeMax };
+  const clipRange = state.clipRange;
+  if (Number.isFinite(clipRange?.min) && Number.isFinite(clipRange?.max) &&
+      clipRange.min >= state.rangeMin && clipRange.max <= state.rangeMax &&
+      clipRange.min < clipRange.max) return clipRange;
+  return { min: state.rangeMin, max: state.rangeMax };
 }
 function cogQgisColorStops(state) {
   const colors = COG_RAMP_COLORS[state.ramp] || QGIS_TURBO_COLORS;
-  const range = state.mode === 'percentile'
-    ? state.percentileRange
-    : { min: state.rangeMin, max: state.rangeMax };
+  const range = cogDisplayRange(state);
   return buildCogQgisColorStops({
     colors,
     mode: state.mode,
@@ -3957,8 +3954,17 @@ async function prepareCogQgisStyle(w) {
   const range = await sampleCogValueRange(state.url, metadata, window.MaplibreCOGProtocol, () => true);
   state.rangeMin = range.min;
   state.rangeMax = range.max;
+  state.sampleValues = range.values;
   state.quantileBounds = cogQuantileBounds(range.values, COG_QUANTILE_CLASS_COUNT);
   state.percentileRange = cogPercentileRange(range.values);
+  if (state.clipRange && (state.clipRange.min < range.min || state.clipRange.max > range.max)) {
+    state.clipRange = null;
+  }
+  if (state.restorePercentileClip) {
+    if (!state.clipRange && state.percentileRange) state.clipRange = { ...state.percentileRange };
+    delete state.restorePercentileClip;
+    scheduleSessionSave();
+  }
   return true;
 }
 function effectiveCogHillshadeStrength(state) {
@@ -3986,8 +3992,7 @@ const cogRampControlsController = createCogRampControlsController({
   effectiveHillshadeStrength: effectiveCogHillshadeStrength,
   refreshHillshade: refreshCogHillshade,
   refreshContours: refreshCogContours,
-  getCursorPosition: () => cursorPosition,
-  scheduleCursorValues: scheduleCogCursorValues,
+  scheduleSessionSave,
   toast
 });
 function initializeCogRampControls(overlay, panel, legend) {
@@ -4490,8 +4495,6 @@ const overlayVisibilityController = createOverlayVisibilityController({
   syncCogLayerMode,
   ensurePendingCogLayer,
   initializeVisibleCogControls,
-  getCursorPosition: () => cursorPosition,
-  scheduleCogCursorValues,
   getLayerVisibility: id => layerVisibility.get(id),
   ensureOverlaySymbology,
   setThemeLayerVisibility: setThemeVisibility

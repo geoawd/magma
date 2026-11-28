@@ -34,14 +34,23 @@ export function createCogOverlayLayerController({
     const ramp = typeof saved?.ramp === 'string' && (saved.ramp === '' || saved.ramp in COG_RAMP_COLORS)
       ? saved.ramp : configuredRamp;
     const classes = overlay.classes === undefined ? [] : validateCogClasses(overlay.classes);
-    const availableModes = ['continuous', 'quantile', 'percentile', ...(classes.length ? ['classes'] : [])];
+    const availableModes = ['continuous', 'quantile', ...(classes.length ? ['classes'] : [])];
     const configuredMode = classes.length ? 'classes'
       : availableModes.includes(configuredStyle.mode) ? configuredStyle.mode : 'quantile';
-    const mode = availableModes.includes(saved?.mode) ? saved.mode : configuredMode;
+    const savedLegacyPercentileMode = saved?.mode === 'percentile';
+    const legacyConfiguredPercentileStyle = configuredStyle.mode === 'percentile';
+    const configuredLegacyPercentileMode = !saved?.mode && legacyConfiguredPercentileStyle;
+    const mode = savedLegacyPercentileMode || configuredLegacyPercentileMode
+      ? 'continuous'
+      : availableModes.includes(saved?.mode) ? saved.mode : configuredMode;
     const configuredHillshade = overlay.hillshade_option === true || overlay.hillshade_option === 'true';
     const configuredContours = getContourSettings(overlay, saved);
     const savedHillshadePreference = saved?.hillshadePreferenceSet === true;
     const savedOverlays = startupSnapshot?.overlays;
+    const savedClipRange = saved?.clipRange;
+    const clipRange = Number.isFinite(savedClipRange?.min) && Number.isFinite(savedClipRange?.max) &&
+      savedClipRange.min < savedClipRange.max
+      ? { min: savedClipRange.min, max: savedClipRange.max } : null;
     overlay.cogState = {
       url: baseUrlWithoutFragment.href,
       resampling: overlay.resampling,
@@ -80,9 +89,14 @@ export function createCogOverlayLayerController({
       legendUnits: typeof overlay.legendunits === 'string' ? overlay.legendunits : '',
       rangeMin: null,
       rangeMax: null,
+      clipRange,
+      restorePercentileClip: savedLegacyPercentileMode || configuredLegacyPercentileMode,
+      defaultClipRangeMode: legacyConfiguredPercentileStyle ? 'percentile' : 'full',
       bandCount: null,
       quantileBounds: [],
       percentileRange: null,
+      defaultRamp: configuredRamp,
+      defaultMode: legacyConfiguredPercentileStyle ? 'continuous' : configuredMode,
       classes,
       mode,
       ramp,
