@@ -74,21 +74,46 @@ function loadUserLayers() {
     saved.forEach(layer => {
       if (!layer || layer.userAdded !== true || typeof layer.id !== 'string' || ids.has(layer.id) ||
           typeof layer.name !== 'string' || typeof layer.group !== 'string' ||
-          !['esri-rest', 'cog'].includes(layer.serviceType)) return;
-      const sourceUrl = layer.serviceType === 'cog' ? layer.cog : layer.url || layer.tiles;
+        !['esri-rest', 'cog', 'terrain-cog'].includes(layer.serviceType)) return;
+    const sourceUrl = layer.serviceType === 'cog' || layer.serviceType === 'terrain-cog'
+      ? layer.cog
+      : layer.url || layer.tiles;
       if (typeof sourceUrl !== 'string') return;
       let validatedUrl;
       try {
-        const validationUrl = layer.serviceType === 'esri-rest' && !layer.url
+      const validationUrl = layer.serviceType === 'esri-rest' && !layer.url
           ? sourceUrl.replace(/\{z\}|\{x\}|\{y\}/g, '0')
-          : sourceUrl;
+        : sourceUrl;
         validatedUrl = httpServiceUrl(validationUrl);
-        if (layer.serviceType === 'cog' && validatedUrl.hash)
+      if ((layer.serviceType === 'cog' || layer.serviceType === 'terrain-cog') && validatedUrl.hash)
           throw new Error('COG URLs must not include a fragment.');
       } catch (error) {
         console.warn(`Ignoring saved user layer "${layer.name}": ${error.message}`);
         return;
       }
+    if (layer.serviceType === 'terrain-cog') {
+      const terrain = CONFIG.terrain ||= {};
+      let configuredModels = Array.isArray(terrain.models) ? terrain.models : [];
+      if (!configuredModels.length && terrain.cog) {
+        configuredModels = [{
+          id: 'default',
+          name: terrain.modelName || terrain.hillshadeName || 'DTM',
+          cog: terrain.cog,
+          tileSize: terrain.tileSize,
+          attribution: terrain.attribution
+        }];
+      }
+      if (configuredModels.some(model => model?.id === layer.id)) return;
+      terrain.models = [...configuredModels, {
+        id: layer.id,
+        name: layer.name,
+        group: layer.group,
+        cog: validatedUrl.href,
+        tileSize: 256,
+        userAdded: true
+      }];
+      return;
+    }
       const restored = {
         id: layer.id, name: layer.name, group: layer.group, userAdded: true,
         serviceType: layer.serviceType, global: false,
@@ -1591,7 +1616,7 @@ function scheduleSessionSave() {
   clearTimeout(sessionSaveTimer);
   sessionSaveTimer = setTimeout(saveSessionSnapshot, 300);
 }
-function restoreSessionSnapshot(snapshot) {
+async function restoreSessionSnapshot(snapshot) {
   if (!snapshot) return;
   Object.entries(snapshot.vector || {}).forEach(([id, saved]) => {
     const row = ctl.data[id]?.el;
@@ -1637,7 +1662,7 @@ function restoreSessionSnapshot(snapshot) {
   });
   if (snapshot.terrain && Number.isFinite(snapshot.terrain.exaggeration)) {
     const modelId = terrainModels.find(model => model.id === snapshot.terrain.model)?.id;
-    if (modelId && activeTerrainModel?.id !== modelId) setTerrainModel(modelId);
+    if (modelId && activeTerrainModel?.id !== modelId) await setTerrainModel(modelId);
     terrainExaggeration = Math.min(3, Math.max(1, snapshot.terrain.exaggeration));
     const slider = $('legend').querySelector('.terrain-exaggeration');
     if (slider) {
@@ -1729,7 +1754,7 @@ function initializeWorkspaceControls() {
       status.textContent = error.message;
     }
   };
-  $('workspaceLoadBtn').onclick = () => {
+  $('workspaceLoadBtn').onclick = async () => {
     try {
       if (!select.value) throw new Error('Choose a saved workspace to load.');
       const saved = WORKSPACE_STORE.get(select.value);
@@ -1740,7 +1765,7 @@ function initializeWorkspaceControls() {
         $('themeSel').value = String(themeIndex);
         $('themeSel').dispatchEvent(new Event('change'));
       }
-      restoreSessionSnapshot(saved.snapshot);
+      await restoreSessionSnapshot(saved.snapshot);
       scheduleSessionSave();
       status.textContent = themeIndex < 0 && saved.snapshot.theme
         ? `Loaded "${saved.name}"; its saved theme is no longer configured.`
@@ -2203,6 +2228,7 @@ function syncUserLayerSourceFields() {
   $('userLayerUrl').required = !isCog;
   $('userLayerCogUrl').disabled = !isCog;
   $('userLayerCogUrl').required = isCog;
+  $('userLayerCogMode').disabled = !isCog;
 }
 syncUserLayerSourceFields();
 $('userLayerForm').addEventListener('change', event => {
@@ -2252,7 +2278,20 @@ async function getEsriServiceLayers(inputUrl) {
 function persistUserLayers(layers) {
   localStorage.setItem(USER_LAYERS_KEY, JSON.stringify(layers));
 }
-async function createUserCogOverlay(url, group) {
+function persistedUserLayerRecords(overlays = CONFIG.overlays || [], models = terrainModels) {
+  return [
+    ...overlays.filter(layer => layer.userAdded),
+    ...models.filter(model => model.userAdded).map(model => ({
+      id: model.id,
+      name: model.name,
+      group: model.group || 'Terrain',
+      serviceType: 'terrain-cog',
+      userAdded: true,
+      cog: model.cog
+    }))
+  ];
+}
+async function validateUserCog(url) {
   if (url.hash) throw new Error('COG URLs must not include a fragment.');
   await userCogRangeValidator.verify(url.href);
   const protocol = await ensureCogProtocol();
@@ -2263,6 +2302,10 @@ async function createUserCogOverlay(url, group) {
       !metadata.bbox.every(Number.isFinite)) {
     throw new Error('The URL did not return a readable, georeferenced Cloud Optimized GeoTIFF.');
   }
+  return metadata;
+}
+async function createUserCogOverlay(url, group) {
+  await validateUserCog(url);
   const filename = url.pathname.split('/').filter(Boolean).pop() || '';
   const name = filename.replace(/\.tiff?$/i, '') || 'Remote COG';
   return {
@@ -2277,6 +2320,74 @@ async function createUserCogOverlay(url, group) {
     cog: url.href
   };
 }
+async function createUserTerrainModel(url, group) {
+  const metadata = await validateUserCog(url);
+  if (metadata.bitsPerSample.length !== 1 ||
+      !Number.isInteger(metadata.bitsPerSample[0]) || metadata.bitsPerSample[0] < 1 ||
+      !metadata.images.some(image => image && !image.isMask)) {
+    throw new Error('Terrain COGs must contain a readable single-band elevation raster.');
+  }
+  const filename = url.pathname.split('/').filter(Boolean).pop() || '';
+  const name = filename.replace(/\.tiff?$/i, '') || 'Remote terrain';
+  return {
+    id: `user-terrain-${crypto.randomUUID()}`,
+    name,
+    group,
+    cog: url.href,
+    tileSize: 256,
+    userAdded: true
+  };
+}
+function configuredTerrainModelsWith(model) {
+  const terrain = CONFIG.terrain ||= {};
+  let configured = Array.isArray(terrain.models) ? terrain.models : [];
+  if (!configured.length && terrain.cog) {
+    configured = [{
+      id: 'default',
+      name: terrain.modelName || terrain.hillshadeName || 'DTM',
+      cog: terrain.cog,
+      tileSize: terrain.tileSize,
+      attribution: terrain.attribution
+    }];
+  }
+  return [...configured, model];
+}
+async function addUserTerrainModel(model) {
+  const previousRecords = persistedUserLayerRecords();
+  const record = {
+    id: model.id,
+    name: model.name,
+    group: model.group,
+    serviceType: 'terrain-cog',
+    userAdded: true,
+    cog: model.cog
+  };
+  const [runtimeModel] = normalizeTerrainModels({ models: [model] });
+  if (!runtimeModel) throw new Error('The terrain COG could not be added as a model.');
+  runtimeModel.sourceId = `user-terrain-${model.id}`;
+  runtimeModel.hillshadeSourceId = `user-hillshade-${model.id}`;
+  CONFIG.terrain ||= {};
+  const previousConfiguredModels = CONFIG.terrain.models;
+  const previousActiveModel = activeTerrainModel;
+  persistUserLayers([...previousRecords, record]);
+  CONFIG.terrain.models = configuredTerrainModelsWith(model);
+  terrainModels.push(runtimeModel);
+  terrainLegendRowController.addModel(runtimeModel);
+  try {
+    if (!await setTerrainModel(runtimeModel.id)) {
+      throw new Error(`Could not activate terrain model "${runtimeModel.name}".`);
+    }
+    scheduleSessionSave();
+  } catch (error) {
+    terrainModels.splice(terrainModels.indexOf(runtimeModel), 1);
+    terrainLegendRowController.removeModel(runtimeModel.id);
+    CONFIG.terrain.models = previousConfiguredModels;
+    persistUserLayers(previousRecords);
+    if (activeTerrainModel !== previousActiveModel && previousActiveModel)
+      await setTerrainModel(previousActiveModel.id);
+    throw error;
+  }
+}
 async function submitUserLayer(event) {
   event.preventDefault();
   const submit = $('userLayerSubmit');
@@ -2288,9 +2399,14 @@ async function submitUserLayer(event) {
     const group = $('userLayerGroup').value.trim();
     if (!group) throw new Error('Enter a group for the layers.');
     let overlays;
+    let terrainModel;
     if (selectedUserLayerType() === 'cog') {
       const url = httpServiceUrl($('userLayerCogUrl').value.trim());
-      overlays = [await createUserCogOverlay(url, group)];
+      if ($('userLayerCogMode').value === 'terrain') {
+        terrainModel = await createUserTerrainModel(url, group);
+      } else {
+        overlays = [await createUserCogOverlay(url, group)];
+      }
     } else {
       const url = httpServiceUrl($('userLayerUrl').value.trim());
       const serviceLayers = await getEsriServiceLayers(url);
@@ -2309,42 +2425,46 @@ async function submitUserLayer(event) {
         ...(layer.layers ? { layers: layer.layers } : {})
       }));
     }
-    const savedUserLayers = (CONFIG.overlays || []).filter(layer => layer.userAdded);
-    const userLayers = [...savedUserLayers, ...overlays];
-    persistUserLayers(userLayers);
-    CONFIG.overlays ||= [];
-    CONFIG.overlays.push(...overlays);
-    try {
-      const firstSymbol = map.getStyle().layers.find(layer => layer.type === 'symbol');
-      overlays.forEach(overlay => addRasterLayer(overlay, firstSymbol?.id));
-      buildOverlayLegend(overlays);
-      placeOverlayGroupsAboveBasemapsAndTerrain(overlays);
-    } catch (error) {
-      const newIds = new Set(overlays.map(overlay => overlay.id));
-      CONFIG.overlays = CONFIG.overlays.filter(layer => !newIds.has(layer.id));
-      overlays.forEach(overlay => {
-        if (map.getLayer(overlay.id)) map.removeLayer(overlay.id);
-        if (map.getSource(overlay.id)) map.removeSource(overlay.id);
-      });
-      persistUserLayers(savedUserLayers);
-      throw error;
+    if (terrainModel) {
+      await addUserTerrainModel(terrainModel);
+    } else {
+      const savedUserLayers = persistedUserLayerRecords();
+      const userLayers = [...savedUserLayers, ...overlays];
+      persistUserLayers(userLayers);
+      CONFIG.overlays ||= [];
+      CONFIG.overlays.push(...overlays);
+      try {
+        const firstSymbol = map.getStyle().layers.find(layer => layer.type === 'symbol');
+        overlays.forEach(overlay => addRasterLayer(overlay, firstSymbol?.id));
+        buildOverlayLegend(overlays);
+        placeOverlayGroupsAboveBasemapsAndTerrain(overlays);
+      } catch (error) {
+        const newIds = new Set(overlays.map(overlay => overlay.id));
+        CONFIG.overlays = CONFIG.overlays.filter(layer => !newIds.has(layer.id));
+        overlays.forEach(overlay => {
+          if (map.getLayer(overlay.id)) map.removeLayer(overlay.id);
+          if (map.getSource(overlay.id)) map.removeSource(overlay.id);
+        });
+        persistUserLayers(savedUserLayers);
+        throw error;
+      }
+      if (activeThemeName) {
+        const additions = themeAdditions.get(activeThemeName) || { layers: new Set(), overlays: new Set(), overlayGroups: new Set() };
+        overlays.forEach(overlay => additions.overlays.add(overlay.id));
+        themeAdditions.set(activeThemeName, additions);
+        overlays.forEach(overlay => {
+          if (!themeOverlays.includes(overlay.id)) themeOverlays.push(overlay.id);
+          ctl.ov[overlay.id]?.theme(true);
+          ctl.ov[overlay.id]?.el && (ctl.ov[overlay.id].el.hidden = false);
+          ctl.ov[overlay.id]?.set(overlay.visible);
+        });
+        saveThemeAdditions();
+      }
+      updateManualRemovalControls();
+      populateSearchLayers();
+      updateArcgisLegendInView();
+      syncMapLayerOrder();
     }
-    if (activeThemeName) {
-      const additions = themeAdditions.get(activeThemeName) || { layers: new Set(), overlays: new Set(), overlayGroups: new Set() };
-      overlays.forEach(overlay => additions.overlays.add(overlay.id));
-      themeAdditions.set(activeThemeName, additions);
-      overlays.forEach(overlay => {
-        if (!themeOverlays.includes(overlay.id)) themeOverlays.push(overlay.id);
-        ctl.ov[overlay.id]?.theme(true);
-        ctl.ov[overlay.id]?.el && (ctl.ov[overlay.id].el.hidden = false);
-        ctl.ov[overlay.id]?.set(overlay.visible);
-      });
-      saveThemeAdditions();
-    }
-    updateManualRemovalControls();
-    populateSearchLayers();
-    updateArcgisLegendInView();
-    syncMapLayerOrder();
     $('userLayerDialog').close();
     closeAddDataPanel();
   } catch (error) {
@@ -4503,7 +4623,7 @@ map.once('style.load', async () => {
   buildBasemapLegend();
   enableLegendReordering();
   setupThemes(startupSessionSnapshot?.theme || null, startup.action === 'start' || startup.action === 'shared');
-  if (startupSessionSnapshot) restoreSessionSnapshot(startupSessionSnapshot);
+  if (startupSessionSnapshot) await restoreSessionSnapshot(startupSessionSnapshot);
   initializeWorkspaceControls();
   geojsonLoadingEnabled = true;
   loadVisibleGeojsonLayers();

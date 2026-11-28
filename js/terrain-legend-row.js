@@ -16,13 +16,15 @@ export function createTerrainLegendRowController({
   getBaseUrl,
   getCogMetadata
 }) {
+  let modelPicker = null;
+  let modelPickerLabel = null;
+
   function createRow(overlay, body) {
     const row = document.createElement('div');
     row.dataset.nokey = '1';
-    const modelSelect = models.length > 1
-      ? '<label class="trow">Model <select class="terrain-model">' + models.map(model =>
-        `<option value="${escapeHtml(model.id)}">${escapeHtml(model.name)}</option>`).join('') + '</select></label>'
-      : '';
+    const modelSelect = '<label class="trow terrain-model-label"' + (models.length > 1 ? '' : ' hidden') +
+      '>Model <select class="terrain-model">' + models.map(model =>
+        `<option value="${escapeHtml(model.id)}">${escapeHtml(model.name)}</option>`).join('') + '</select></label>';
     row.innerHTML = '<div class="grprow"><span class="cspace"></span><label class="lname"><input type="checkbox"> <span>' + escapeHtml(overlay.name) + '</span></label>' +
       '<button class="tbtn terrain-zoom" type="button"></button>' +
       '<button class="tbtn terrain-tools advanced-only" type="button" title="Terrain settings" aria-label="Terrain settings" aria-expanded="false">' + slidersIcon + '</button></div>' +
@@ -40,7 +42,8 @@ export function createTerrainLegendRowController({
     setTerrainCheckbox(checkbox);
     checkbox.onchange = () => setTerrain3D(checkbox.checked && !getTerrainGroupHidden(), false);
 
-    const modelPicker = row.querySelector('.terrain-model');
+    modelPicker = row.querySelector('.terrain-model');
+    modelPickerLabel = row.querySelector('.terrain-model-label');
     if (modelPicker) {
       modelPicker.value = getActiveModel()?.id;
       modelPicker.onchange = () => setTerrainModel(modelPicker.value);
@@ -69,5 +72,21 @@ export function createTerrainLegendRowController({
     return row;
   }
 
-  return { createRow };
+  function addModel(model) {
+    if (!modelPicker || models.length < 2) return;
+    const option = document.createElement('option');
+    option.value = model.id;
+    option.textContent = model.name;
+    modelPicker.appendChild(option);
+    if (modelPickerLabel) modelPickerLabel.hidden = false;
+  }
+
+  function removeModel(id) {
+    if (!modelPicker) return;
+    const option = [...modelPicker.options].find(candidate => candidate.value === id);
+    option?.remove();
+    if (modelPickerLabel) modelPickerLabel.hidden = models.length < 2;
+  }
+
+  return { createRow, addModel, removeModel };
 }

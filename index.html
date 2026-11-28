@@ -192,6 +192,11 @@
     <div id="userLayerCogFields" class="user-layer-fields" hidden>
       <label for="userLayerCogUrl">Remote COG URL</label>
       <input id="userLayerCogUrl" type="url" autocomplete="url" placeholder="https://example.org/raster.tif" disabled>
+      <label for="userLayerCogMode">Add as</label>
+      <select id="userLayerCogMode" disabled>
+        <option value="overlay">Raster overlay</option>
+        <option value="terrain">Terrain</option>
+      </select>
       <p class="user-layer-help">The server must support byte-range requests. COGs must be georeferenced but can support different CRS.</p>
     </div>
     <label for="userLayerGroup">Group</label>

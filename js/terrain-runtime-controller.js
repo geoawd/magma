@@ -26,13 +26,14 @@ export function createTerrainRuntimeController({
 }) {
   async function setTerrainModel(id) {
     const model = models.find(candidate => candidate.id === id);
-    if (!model || model === getActiveModel()) return;
+    if (!model) return false;
+    if (model === getActiveModel()) return true;
     try {
       await verifyTerrainRangeSupport(model);
     } catch (error) {
       reportTerrainRangeError(model, error);
       setModelPickerValue(getActiveModel()?.id || null);
-      return;
+      return false;
     }
 
     if (map.getLayer(contourLineId))
@@ -52,6 +53,7 @@ export function createTerrainRuntimeController({
     if (hillshadeLayerExists || hillshadeVisible)
       addHillshadeLayer(model, getTerrainLayerBeforeId(), hillshadeVisible);
     setupTerrainContours(model, getTerrainLayerBeforeId());
+    return true;
   }
 
   function setTerrain3D(on, syncCheckbox = true, tilt = true) {

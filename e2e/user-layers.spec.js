@@ -258,6 +258,123 @@ test('adds and restores a validated remote COG overlay', async ({ page }) => {
     .toBeVisible();
 });
 
+test('adds a validated terrain COG, activates it, and restores it after reload', async ({ page }) => {
+  await page.route('https://cog.example.test/**', route => route.fulfill({
+    status: 206,
+    headers: {
+      'access-control-allow-origin': '*',
+      'content-range': 'bytes 0-0/1024',
+      'content-type': 'image/tiff'
+    },
+    body: Buffer.from([0])
+  }));
+  await page.route('https://data.better-open-data.com/**', route => route.fulfill({
+    status: 206,
+    headers: {
+      'access-control-allow-origin': '*',
+      'content-range': 'bytes 0-0/1024',
+      'content-type': 'image/tiff'
+    },
+    body: Buffer.from([0])
+  }));
+  await mockCogMetadata(page, {
+    images: [{}],
+    bitsPerSample: [16],
+    bbox: [0, 0, 100, 100]
+  });
+  await page.evaluate(() => {
+    const prototype = window.maplibregl.Map.prototype;
+    window.terrainSourceHistory = [];
+    window.hillshadeSourceHistory = [];
+    const setTerrain = prototype.setTerrain;
+    prototype.setTerrain = function (terrain) {
+      if (terrain) window.terrainSourceHistory.push(terrain.source);
+      return setTerrain.call(this, terrain);
+    };
+    const addLayer = prototype.addLayer;
+    prototype.addLayer = function (layer, ...args) {
+      if (layer.id === 'hillshade') window.hillshadeSourceHistory.push(layer.source);
+      return addLayer.call(this, layer, ...args);
+    };
+  });
+
+  const terrainToggle = page.getByRole('checkbox', { name: '3D terrain', exact: true });
+  const hillshadeToggle = page.getByRole('checkbox', { name: 'Hillshade', exact: true });
+  await terrainToggle.check();
+  await hillshadeToggle.check();
+
+  await page.getByRole('button', { name: 'Add data to the current theme' }).click();
+  await page.getByRole('button', { name: 'Add your own layer' }).click();
+  await page.locator('#userLayerTypeCog').check();
+  await page.locator('#userLayerCogUrl').fill('https://cog.example.test/elevation.tif');
+  await page.locator('#userLayerCogMode').selectOption('terrain');
+  await page.locator('#userLayerGroup').fill('User terrain');
+  await page.getByRole('button', { name: 'Add layer' }).click();
+
+  const saved = await page.evaluate(() => JSON.parse(localStorage.getItem('mapviewer.user-layers.v1')));
+  expect(saved.at(-1).serviceType).toBe('terrain-cog');
+  const picker = page.locator('#legend .terrain-model');
+  await expect(picker).toHaveValue(/^user-terrain-/);
+  const modelId = await picker.inputValue();
+  expect(modelId).toMatch(/^user-terrain-/);
+  await expect(picker.locator('option', { hasText: 'elevation' })).toHaveCount(1);
+  await expect(terrainToggle).toBeChecked();
+  await expect(hillshadeToggle).toBeChecked();
+  const sources = await page.evaluate(() => ({
+    terrain: window.terrainSourceHistory.at(-1),
+    hillshade: window.hillshadeSourceHistory.at(-1)
+  }));
+  expect(sources.terrain).toBe(`user-terrain-${modelId}`);
+  expect(sources.hillshade).toBe(`user-hillshade-${modelId}`);
+
+  await page.waitForFunction(id => {
+    const state = JSON.parse(localStorage.getItem('mapviewer.session.v1') || 'null');
+    return state?.terrain?.model === id;
+  }, modelId);
+  expect(saved).toContainEqual(expect.objectContaining({
+    id: modelId,
+    name: 'elevation',
+    group: 'User terrain',
+    serviceType: 'terrain-cog',
+    cog: 'https://cog.example.test/elevation.tif',
+    userAdded: true
+  }));
+
+  await page.reload();
+  await page.getByRole('button', { name: 'Resume' }).click();
+  await expect(page.locator('#themeSel option').first()).toBeAttached({ timeout: 20_000 });
+  await expect(page.locator('#legend .terrain-model')).toHaveValue(modelId);
+  await expect(page.locator('#legend .terrain-model option', { hasText: 'elevation' })).toHaveCount(1);
+  await expect(page.getByRole('checkbox', { name: '3D terrain', exact: true })).toBeChecked();
+});
+
+test('rejects a multiband COG as terrain elevation data', async ({ page }) => {
+  await page.route('https://cog.example.test/**', route => route.fulfill({
+    status: 206,
+    headers: {
+      'access-control-allow-origin': '*',
+      'content-range': 'bytes 0-0/1024',
+      'content-type': 'image/tiff'
+    },
+    body: Buffer.from([0])
+  }));
+  await mockCogMetadata(page, {
+    images: [{}],
+    bitsPerSample: [16, 16, 16],
+    bbox: [0, 0, 100, 100]
+  });
+  await page.getByRole('button', { name: 'Add data to the current theme' }).click();
+  await page.getByRole('button', { name: 'Add your own layer' }).click();
+  await page.locator('#userLayerTypeCog').check();
+  await page.locator('#userLayerCogUrl').fill('https://cog.example.test/rgb.tif');
+  await page.locator('#userLayerCogMode').selectOption('terrain');
+  await page.getByRole('button', { name: 'Add layer' }).click();
+
+  await expect(page.locator('#userLayerError')).toContainText('single-band elevation raster');
+  expect(await page.evaluate(() => localStorage.getItem('mapviewer.user-layers.v1'))).toBeNull();
+  await expect(page.locator('#legend .terrain-model option', { hasText: 'rgb' })).toHaveCount(0);
+});
+
 test('adds each MapServer sublayer separately in the selected group', async ({ page }) => {
   await page.route('https://services.example.test/**', route => {
     const url = new URL(route.request().url());
