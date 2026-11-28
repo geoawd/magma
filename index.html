@@ -188,6 +188,12 @@
     <div id="userLayerRestFields" class="user-layer-fields">
       <label for="userLayerUrl">ArcGIS REST MapServer URL</label>
       <input id="userLayerUrl" type="url" required autocomplete="url" placeholder="https://example.org/...">
+      <label for="userLayerRestMode">Add layers as</label>
+      <select id="userLayerRestMode">
+        <option value="all">All layers in selected group</option>
+        <option value="groups">Use service groups</option>
+      </select>
+      <p class="user-layer-help">Service groups follow the MapServer hierarchy. Layers without a service group use the Group value below.</p>
     </div>
     <div id="userLayerCogFields" class="user-layer-fields" hidden>
       <label for="userLayerCogUrl">Remote COG URL</label>

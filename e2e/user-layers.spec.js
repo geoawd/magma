@@ -432,6 +432,55 @@ test('adds each MapServer sublayer separately in the selected group', async ({ p
   await expect(page.locator('.idpop')).toContainText('Query result for layer 0');
 });
 
+test('adds MapServer sublayers using their service group hierarchy when selected', async ({ page }) => {
+  await page.route('https://services.example.test/**', route => {
+    const url = new URL(route.request().url());
+    if (url.pathname.endsWith('/MapServer')) {
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        headers: { 'access-control-allow-origin': '*' },
+        body: JSON.stringify({
+          layers: [
+            { id: 1, name: 'Surface data', parentLayerId: -1, subLayerIds: [2, 4] },
+            { id: 2, name: 'Geology', parentLayerId: 1, subLayerIds: [3] },
+            { id: 3, name: 'Bedrock', parentLayerId: 2, subLayerIds: null },
+            { id: 4, name: 'Boreholes', parentLayerId: 1, subLayerIds: null },
+            { id: 5, name: 'Standalone layer', parentLayerId: -1, subLayerIds: null }
+          ]
+        })
+      });
+    }
+    if (url.pathname.endsWith('/legend')) {
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ layers: [] }) });
+    }
+    return route.fulfill({ status: 200, contentType: 'image/png', body: pixel });
+  });
+  await openUserLayerForm(
+    page, 'https://services.example.test/arcgis/rest/services/Test/MapServer', 'Imported layers'
+  );
+  await expect(page.locator('#userLayerRestMode')).toHaveValue('all');
+  await page.locator('#userLayerRestMode').selectOption('groups');
+  await page.getByRole('button', { name: 'Add layer' }).click();
+
+  const rows = page.locator('#legend [data-order-key^="overlay:user-layer-"]');
+  await expect(rows).toHaveCount(3);
+  const rowGroups = await rows.evaluateAll(elements =>
+    elements.map(row => [row.querySelector('.lname span').textContent, row.closest('.lgroup').dataset.groupName])
+  );
+  expect(rowGroups).toEqual([
+    ['Bedrock', 'Surface data / Geology'],
+    ['Boreholes', 'Surface data'],
+    ['Standalone layer', 'Imported layers']
+  ]);
+  const saved = await page.evaluate(() => JSON.parse(localStorage.getItem('mapviewer.user-layers.v1')));
+  expect(saved.map(({ name, group }) => ({ name, group }))).toEqual([
+    { name: 'Bedrock', group: 'Surface data / Geology' },
+    { name: 'Boreholes', group: 'Surface data' },
+    { name: 'Standalone layer', group: 'Imported layers' }
+  ]);
+});
+
 test('adds a cached MapServer without sublayers as one layer', async ({ page }) => {
   await page.route('https://services.example.test/**', route => {
     const url = new URL(route.request().url());

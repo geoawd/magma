@@ -2,7 +2,10 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   arcgisLayerIds,
+  buildArcgisObjectIdsBatchUrl,
+  buildArcgisObjectIdsUrl,
   buildArcgisQueryUrl,
+  parseArcgisObjectIdsResponse,
   parseArcgisQueryResponse
 } from '../js/arcgis-query.js';
 
@@ -25,8 +28,27 @@ test('ArcGIS query URL targets the layer and requests attributes intersecting th
   assert.equal(url.searchParams.get('spatialRel'), 'esriSpatialRelIntersects');
   assert.equal(url.searchParams.get('outFields'), '*');
   assert.equal(url.searchParams.get('returnGeometry'), 'false');
-  assert.equal(url.searchParams.get('resultRecordCount'), '500');
+  assert.equal(url.searchParams.has('resultRecordCount'), false);
   assert.equal(url.searchParams.get('f'), 'json');
+});
+
+test('ArcGIS object-ID fallback URLs omit pagination and validate ID batches', () => {
+  const idsUrl = new URL(buildArcgisObjectIdsUrl(
+    'https://example.org/MapServer/',
+    '0',
+    { xmin: -6, ymin: 54, xmax: -5, ymax: 55 }
+  ));
+  assert.equal(idsUrl.searchParams.get('returnIdsOnly'), 'true');
+  assert.equal(idsUrl.searchParams.has('outFields'), false);
+  assert.equal(idsUrl.searchParams.has('resultRecordCount'), false);
+  assert.deepEqual(parseArcgisObjectIdsResponse({ objectIds: [1, 2, 3] }), [1, 2, 3]);
+  assert.throws(() => parseArcgisObjectIdsResponse({ error: { code: 400, message: 'Query failed' } }),
+    /code 400: Query failed/);
+  assert.throws(() => parseArcgisObjectIdsResponse({ objectIds: ['one'] }), /objectIds array/);
+
+  const batchUrl = new URL(buildArcgisObjectIdsBatchUrl(idsUrl.href, [1, 2, 3]));
+  assert.equal(batchUrl.searchParams.get('objectIds'), '1,2,3');
+  assert.throws(() => buildArcgisObjectIdsBatchUrl(idsUrl.href, []), /Invalid ArcGIS object IDs/);
 });
 
 test('ArcGIS query URL accepts a polygon for box selection', () => {

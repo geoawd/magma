@@ -2226,6 +2226,7 @@ function syncUserLayerSourceFields() {
   $('userLayerCogFields').hidden = !isCog;
   $('userLayerUrl').disabled = isCog;
   $('userLayerUrl').required = !isCog;
+  $('userLayerRestMode').disabled = isCog;
   $('userLayerCogUrl').disabled = !isCog;
   $('userLayerCogUrl').required = isCog;
   $('userLayerCogMode').disabled = !isCog;
@@ -2238,7 +2239,7 @@ function httpServiceUrl(value) {
   return parseServiceUrl(value);
 }
 const restoreTilePlaceholders = value => value.replace(/%7B(z|x|y)%7D/gi, '{$1}');
-async function getEsriServiceLayers(inputUrl) {
+async function getEsriServiceLayers(inputUrl, useServiceGroups = false) {
   const serviceUrl = new URL(inputUrl.href);
   const match = decodeURIComponent(serviceUrl.pathname).match(/^(.*\/MapServer)(?:\/\d+)?(?:\/tile\/(?:\{z\}|\d+)\/(?:\{y\}|\d+)\/(?:\{x\}|\d+))?\/?$/i);
   if (!match) throw new Error('Enter an ArcGIS REST MapServer URL, optionally ending in /tile/{z}/{y}/{x}.');
@@ -2258,11 +2259,15 @@ async function getEsriServiceLayers(inputUrl) {
     (!Array.isArray(layer.subLayerIds) || layer.subLayerIds.length === 0)
   );
   if (serviceLayers.length) {
+    const layersById = new Map((metadata.layers || [])
+      .filter(layer => Number.isInteger(layer.id) && typeof layer.name === 'string' && layer.name.trim())
+      .map(layer => [layer.id, layer]));
     return serviceLayers.map(layer => ({
       name: layer.name.trim(),
       visible: layer.defaultVisibility !== false,
       url: baseUrl.href,
-      layers: String(layer.id)
+      layers: String(layer.id),
+      serviceGroup: useServiceGroups ? getServiceGroupPath(layer, layersById) : null
     }));
   }
   if (metadata.tileInfo) {
@@ -2274,6 +2279,20 @@ async function getEsriServiceLayers(inputUrl) {
     }];
   }
   throw new Error('The MapServer does not expose any individual layers to add.');
+}
+function getServiceGroupPath(layer, layersById) {
+  const groups = [];
+  const visited = new Set([layer.id]);
+  let parentId = layer.parentLayerId;
+  while (Number.isInteger(parentId) && parentId !== -1 && !visited.has(parentId)) {
+    visited.add(parentId);
+    const parent = layersById.get(parentId);
+    if (!parent) break;
+    if (Array.isArray(parent.subLayerIds) && parent.subLayerIds.length)
+      groups.unshift(parent.name.trim());
+    parentId = parent.parentLayerId;
+  }
+  return groups.join(' / ');
 }
 function persistUserLayers(layers) {
   localStorage.setItem(USER_LAYERS_KEY, JSON.stringify(layers));
@@ -2409,11 +2428,11 @@ async function submitUserLayer(event) {
       }
     } else {
       const url = httpServiceUrl($('userLayerUrl').value.trim());
-      const serviceLayers = await getEsriServiceLayers(url);
+      const serviceLayers = await getEsriServiceLayers(url, $('userLayerRestMode').value === 'groups');
       overlays = serviceLayers.map(layer => ({
         id: `user-layer-${crypto.randomUUID()}`,
         name: layer.name,
-        group,
+        group: layer.serviceGroup || group,
         serviceType: 'esri-rest',
         userAdded: true,
         global: false,

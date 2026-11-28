@@ -44,10 +44,45 @@ export function buildArcgisQueryUrl(
   url.searchParams.set('spatialRel', 'esriSpatialRelIntersects');
   url.searchParams.set('outFields', '*');
   url.searchParams.set('returnGeometry', String(returnGeometry));
-  url.searchParams.set('resultRecordCount', '500');
   if (returnGeometry) url.searchParams.set('outSR', '4326');
   url.searchParams.set('f', 'json');
   return url.href;
+}
+
+export function buildArcgisObjectIdsUrl(
+  serviceUrl, layerId, geometry, geometryType = 'esriGeometryEnvelope'
+) {
+  const url = new URL(buildArcgisQueryUrl(serviceUrl, layerId, geometry, geometryType));
+  ['outFields', 'returnGeometry', 'outSR'].forEach(parameter => url.searchParams.delete(parameter));
+  url.searchParams.set('returnIdsOnly', 'true');
+  return url.href;
+}
+
+export function buildArcgisObjectIdsBatchUrl(queryUrl, objectIds) {
+  if (!Array.isArray(objectIds) || !objectIds.length ||
+      objectIds.some(id => !(Number.isSafeInteger(id) || (typeof id === 'string' && /^\d+$/.test(id))))) {
+    throw new Error('Invalid ArcGIS object IDs.');
+  }
+  const url = new URL(queryUrl);
+  url.searchParams.set('objectIds', objectIds.join(','));
+  return url.href;
+}
+
+function throwArcgisServiceError(response) {
+  if (!response?.error) return;
+  const details = Array.isArray(response.error.details) ? response.error.details.join('; ') : '';
+  const message = response.error.message || 'Unknown ArcGIS query error';
+  throw new Error([response.error.code && `code ${response.error.code}`, message, details]
+    .filter(Boolean).join(': '));
+}
+
+export function parseArcgisObjectIdsResponse(response) {
+  throwArcgisServiceError(response);
+  if (!Array.isArray(response?.objectIds) ||
+      response.objectIds.some(id => !(Number.isSafeInteger(id) || (typeof id === 'string' && /^\d+$/.test(id))))) {
+    throw new Error('Invalid ArcGIS object ID response: expected an objectIds array.');
+  }
+  return response.objectIds;
 }
 
 function arcgisGeometryZoomPoint(geometry) {
@@ -91,12 +126,7 @@ function arcgisGeometryZoomPoint(geometry) {
 }
 
 export function parseArcgisQueryResponse(response, { includeGeometry = false } = {}) {
-  if (response?.error) {
-    const details = Array.isArray(response.error.details) ? response.error.details.join('; ') : '';
-    const message = response.error.message || 'Unknown ArcGIS query error';
-    throw new Error([response.error.code && `code ${response.error.code}`, message, details]
-      .filter(Boolean).join(': '));
-  }
+  throwArcgisServiceError(response);
   if (!Array.isArray(response?.features)) {
     throw new Error('Invalid ArcGIS query response: expected a features array.');
   }

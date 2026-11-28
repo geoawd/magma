@@ -1,4 +1,13 @@
-import { arcgisLayerIds, buildArcgisQueryUrl, parseArcgisQueryResponse } from './arcgis-query.js';
+import {
+  arcgisLayerIds,
+  buildArcgisObjectIdsBatchUrl,
+  buildArcgisObjectIdsUrl,
+  buildArcgisQueryUrl,
+  parseArcgisObjectIdsResponse,
+  parseArcgisQueryResponse
+} from './arcgis-query.js';
+
+const OBJECT_ID_BATCH_SIZE = 500;
 
 export function createArcgisQueryController({
   getOverlays,
@@ -15,6 +24,53 @@ export function createArcgisQueryController({
     activeController = null;
   };
 
+  async function fetchJson(url, signal) {
+    const response = await fetchImpl(url, { signal });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    return response.json();
+  }
+
+  async function fetchObjectIdBatch(queryUrl, objectIds, signal, includeGeometry) {
+    const response = await fetchJson(buildArcgisObjectIdsBatchUrl(queryUrl, objectIds), signal);
+    if (response?.exceededTransferLimit === true && objectIds.length > 1) {
+      const midpoint = Math.floor(objectIds.length / 2);
+      const first = await fetchObjectIdBatch(queryUrl, objectIds.slice(0, midpoint), signal, includeGeometry);
+      const second = await fetchObjectIdBatch(queryUrl, objectIds.slice(midpoint), signal, includeGeometry);
+      return [...first, ...second];
+    }
+    return parseArcgisQueryResponse(response, { includeGeometry });
+  }
+
+  async function queryLayer(overlay, layerId, geometry, geometryType, includeGeometry, signal) {
+    const queryUrl = buildArcgisQueryUrl(overlay.url, layerId, geometry, geometryType, includeGeometry);
+    const response = await fetchJson(queryUrl, signal);
+    let results;
+    if (response?.exceededTransferLimit === true) {
+      const idResponse = await fetchJson(
+        buildArcgisObjectIdsUrl(overlay.url, layerId, geometry, geometryType),
+        signal
+      );
+      const objectIds = parseArcgisObjectIdsResponse(idResponse);
+      results = [];
+      for (let index = 0; index < objectIds.length; index += OBJECT_ID_BATCH_SIZE) {
+        results.push(...await fetchObjectIdBatch(
+          queryUrl,
+          objectIds.slice(index, index + OBJECT_ID_BATCH_SIZE),
+          signal,
+          includeGeometry
+        ));
+      }
+    } else {
+      results = parseArcgisQueryResponse(response, { includeGeometry });
+    }
+    return results.map(result => ({
+      sourceLayer: overlay.name || overlay.id,
+      layer: { id: overlay.id },
+      properties: includeGeometry ? result.attributes : result,
+      ...(includeGeometry && result.geometry ? { geometry: result.geometry } : {})
+    }));
+  }
+
   const query = async (geometry, geometryType = 'esriGeometryEnvelope', includeGeometry = false) => {
     cancel();
     const controller = new AbortController();
@@ -27,19 +83,9 @@ export function createArcgisQueryController({
         arcgisLayerIds(overlay.layers, overlay.url).forEach(layerId => {
           jobs.push({
             overlay,
-            run: async () => {
-              const response = await fetchImpl(
-                buildArcgisQueryUrl(overlay.url, layerId, geometry, geometryType, includeGeometry),
-                { signal: controller.signal }
-              );
-              if (!response.ok) throw new Error(`HTTP ${response.status}`);
-              return parseArcgisQueryResponse(await response.json(), { includeGeometry }).map(result => ({
-                sourceLayer: overlay.name || overlay.id,
-                layer: { id: overlay.id },
-                properties: includeGeometry ? result.attributes : result,
-                ...(includeGeometry && result.geometry ? { geometry: result.geometry } : {})
-              }));
-            }
+            run: () => queryLayer(
+              overlay, layerId, geometry, geometryType, includeGeometry, controller.signal
+            )
           });
         });
       } catch (error) {
